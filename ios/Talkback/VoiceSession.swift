@@ -44,8 +44,7 @@ final class VoiceSession: @unchecked Sendable {
     /// straight after the tap isn't lost. Capped at a few seconds.
     private var pending: [String] = []
     private var lastLevel = Date.distantPast
-    /// Mic audio isn't sent until then, so the model doesn't hear its own
-    /// answer from the speakers and reply to it. A tap still interrupts.
+    /// Mic audio isn't sent until then (simulator only, see `play`).
     private var muteUntil = Date.distantPast
     // Resampler state carried between mic buffers.
     private var resamplePos = 0.0
@@ -315,8 +314,13 @@ final class VoiceSession: @unchecked Sendable {
         }
         queuedBuffers += 1
         playsUntil = max(playsUntil, Date()) + Double(frames) / playback.sampleRate
+        #if targetEnvironment(simulator)
+        // The simulator has no echo cancellation: the Mac's mic hears its
+        // speakers and the model answers itself. On a phone, voice processing
+        // cancels the echo, so the mic stays open and you can talk over it.
         let until = playsUntil + 0.6
         lock.withLock { muteUntil = until }
+        #endif
         let gen = generation
         speaker.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
