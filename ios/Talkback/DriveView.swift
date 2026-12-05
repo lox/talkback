@@ -62,11 +62,13 @@ struct DriveView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             talk.location.start()
+            talk.startWarming()
             SpikeLog.shared.event("drive view opened")
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             talk.location.stop()
+            talk.stopWarming()
             SpikeLog.shared.event("drive view closed")
         }
     }

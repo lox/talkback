@@ -36,6 +36,8 @@ struct TalkRecord: Codable, Identifiable {
     var resumedOutput = ""
     /// Loudest mic level seen, 0 (silence, -50 dBFS) to 1 (-10 dBFS); near 0 means the mic heard nothing.
     var micPeak: Double?
+    /// True when Talk used a voice session opened ahead of time.
+    var warmSession: Bool?
     var marks: [Mark] = []
     var heard: [String] = []
     var replies: [String] = []
@@ -117,7 +119,7 @@ struct API {
             "show": episode?.show ?? "",
             "title": episode?.title ?? "",
             "speakers": episode?.speakers ?? "",
-            "position_seconds": position,
+            "position_seconds": position.isFinite ? position : 0,
             "duration_seconds": episode?.durationSeconds ?? 0,
         ]
         let data = try await send(request("/realtime/token", method: "POST", body: try JSONSerialization.data(withJSONObject: body)))

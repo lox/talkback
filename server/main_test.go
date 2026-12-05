@@ -63,6 +63,12 @@ func TestTokenMintsSecretWithEpisodeContext(t *testing.T) {
 	if session["model"] != "gpt-realtime-2.1" {
 		t.Errorf("session model = %v", session["model"])
 	}
+
+	// A session opened ahead of Talk has no position yet; the app adds it later.
+	early := instructions(episodeContext{Show: "Dwarkesh Podcast", Title: "How great powers lose wars", DurationSeconds: 7380})
+	if strings.Contains(early, "0:00") || strings.Contains(early, " at ") {
+		t.Errorf("instructions without a position mention one:\n%s", early)
+	}
 }
 
 func TestParseFeed(t *testing.T) {

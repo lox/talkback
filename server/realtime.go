@@ -21,7 +21,8 @@ type episodeContext struct {
 	DurationSeconds float64 `json:"duration_seconds"`
 }
 
-const mintsPerHour = 60
+// Sessions are also opened ahead of each Talk and reopened when they drop.
+const mintsPerHour = 120
 
 // handleToken mints a short-lived OpenAI Realtime client secret with the
 // session config (prompt, voice, turn detection, tools) chosen here, so the
@@ -140,16 +141,19 @@ If you could not make out what they said, say so in a few words and ask them to 
 You don't have the transcript yet, so answer from what you know about the show and its guests, and say when you're unsure. Don't reveal anything about what happens later in this episode.
 When the listener says to carry on, go back, resume, or that they're done, say "Back to it." and call the resume tool.`)
 	if ctx.Title != "" {
-		fmt.Fprintf(&b, "\n\nThey paused %q", ctx.Title)
+		fmt.Fprintf(&b, "\n\nThey are listening to %q", ctx.Title)
 		if ctx.Show != "" {
 			fmt.Fprintf(&b, " from %s", ctx.Show)
 		}
 		if ctx.Speakers != "" {
 			fmt.Fprintf(&b, ", with %s", ctx.Speakers)
 		}
-		fmt.Fprintf(&b, ", at %s", clock(ctx.PositionSeconds))
-		if ctx.DurationSeconds > 0 {
-			fmt.Fprintf(&b, " of %s", clock(ctx.DurationSeconds))
+		// Sessions opened ahead of Talk have no position yet; the app sends it when Talk is tapped.
+		if ctx.PositionSeconds > 0 {
+			fmt.Fprintf(&b, ", at %s", clock(ctx.PositionSeconds))
+			if ctx.DurationSeconds > 0 {
+				fmt.Fprintf(&b, " of %s", clock(ctx.DurationSeconds))
+			}
 		}
 		b.WriteString(".")
 	}

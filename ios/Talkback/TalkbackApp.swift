@@ -84,6 +84,10 @@ struct HomeView: View {
             let args = UserDefaults.standard
             if args.bool(forKey: "drive") { driving = true }
             if let p = args.string(forKey: "phase") { talk.preview(p) }
+            if args.bool(forKey: "autotalk") {
+                try? await Task.sleep(for: .seconds(3))
+                talk.talk()
+            }
             #endif
             if store.episodes.isEmpty && !Settings.token.isEmpty { await store.load(feed: feed) }
         }

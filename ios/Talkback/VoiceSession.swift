@@ -11,6 +11,8 @@ final class VoiceSession: @unchecked Sendable {
         case resumeRequested
         case level(Float)
         case error(String)
+        /// Something worth a timeline mark, such as the first mic audio.
+        case note(String)
     }
 
     private let emit: @MainActor (Event) -> Void
@@ -18,17 +20,22 @@ final class VoiceSession: @unchecked Sendable {
     private let speaker = AVAudioPlayerNode()
     private let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 24000, channels: 1, interleaved: true)!
     private let playback = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
-    private var converter: AVAudioConverter?
+    private var audioStarted = false
+    private var configObserver: NSObjectProtocol?
     private var recording: AVAudioFile?
     private var socket: URLSessionWebSocketTask?
 
     // Touched only on the main queue.
+    /// True from a successful `connect` until the socket closes or `stop`.
+    @MainActor private(set) var isOpen = false
     private var ready: CheckedContinuation<Void, Error>?
     private var queuedBuffers = 0
     private var generation = 0
     private var responseInFlight = false
     private var answering = false
     private var resumeAsked = false
+    /// When the scheduled answer audio should have finished playing.
+    private var playsUntil = Date.distantPast
 
     // Touched from the audio thread.
     private let lock = NSLock()
@@ -37,6 +44,13 @@ final class VoiceSession: @unchecked Sendable {
     /// straight after the tap isn't lost. Capped at a few seconds.
     private var pending: [String] = []
     private var lastLevel = Date.distantPast
+    /// Mic audio isn't sent until then, so the model doesn't hear its own
+    /// answer from the speakers and reply to it. A tap still interrupts.
+    private var muteUntil = Date.distantPast
+    // Resampler state carried between mic buffers.
+    private var resamplePos = 0.0
+    private var lastSample: Float = 0
+    private var micBuffers = 0
 
     init(emit: @escaping @MainActor (Event) -> Void) {
         self.emit = emit
@@ -48,17 +62,34 @@ final class VoiceSession: @unchecked Sendable {
         engine.attach(speaker)
         engine.connect(speaker, to: engine.mainMixerNode, format: playback)
         let input = engine.inputNode.outputFormat(forBus: 0)
-        guard input.sampleRate > 0, let converter = AVAudioConverter(from: input, to: wire) else {
+        guard input.sampleRate > 0, input.channelCount > 0 else {
             throw API.Failure(errorDescription: "No microphone input (\(input))")
         }
-        self.converter = converter
         recording = try AVAudioFile(forWriting: url, settings: wire.settings, commonFormat: .pcmFormatInt16, interleaved: true)
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2400, format: input) { [weak self] buffer, _ in
+        // nil format: the tap follows the input's format if a route change alters it.
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2400, format: nil) { [weak self] buffer, _ in
             self?.microphone(buffer)
+        }
+        // A route change (such as the switch to call audio) stops the engine;
+        // without a restart the mic sends nothing and answers never finish playing.
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.audioStarted, !self.engine.isRunning else { return }
+            do {
+                try self.engine.start()
+                self.speaker.play()
+                MainActor.assumeIsolated { self.emit(.note("engine_restarted")) }
+            } catch {
+                MainActor.assumeIsolated { self.emit(.error("Audio engine restart failed: \(error.localizedDescription)")) }
+            }
         }
         engine.prepare()
         try engine.start()
         speaker.play()
+        audioStarted = true
+        let format = "mic_format: \(Int(input.sampleRate)) Hz, \(input.channelCount) ch, \(input.commonFormat.rawValue)"
+        Task { @MainActor in self.emit(.note(format)) }
     }
 
     /// Opens the realtime session and returns once the server says it's ready.
@@ -75,6 +106,7 @@ final class VoiceSession: @unchecked Sendable {
             self?.ready = nil
         }
         try await withCheckedThrowingContinuation { ready = $0 }
+        isOpen = true
         let early = lock.withLock {
             streaming = true
             defer { pending = [] }
@@ -95,10 +127,24 @@ final class VoiceSession: @unchecked Sendable {
         silenceSpeaker()
     }
 
-    func stop() {
+    /// Tells the model something it should know before the question, such as
+    /// where the episode was paused. Used when the session was opened early.
+    @MainActor func addContext(_ text: String) {
+        send(["type": "conversation.item.create", "item": [
+            "type": "message", "role": "system",
+            "content": [["type": "input_text", "text": text]],
+        ]])
+    }
+
+    @MainActor func stop() {
+        isOpen = false
         lock.withLock { streaming = false }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        if audioStarted {
+            audioStarted = false
+            if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
         recording = nil
         socket?.cancel(with: .normalClosure, reason: nil)
         socket = nil
@@ -123,19 +169,11 @@ final class VoiceSession: @unchecked Sendable {
     // MARK: - Microphone (audio thread)
 
     private func microphone(_ buffer: AVAudioPCMBuffer) {
-        guard let converter else { return }
-        let ratio = wire.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return }
-        var fed = false
-        var err: NSError?
-        converter.convert(to: out, error: &err) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true
-            status.pointee = .haveData
-            return buffer
-        }
-        guard err == nil, out.frameLength > 0 else { return }
+        micBuffers += 1
+        if micBuffers == 1 { Task { @MainActor in self.emit(.note("first_mic_audio")) } }
+        guard let input = buffer.floatChannelData?[0], buffer.frameLength > 1,
+              let out = resample(input, count: Int(buffer.frameLength), rate: buffer.format.sampleRate)
+        else { return }
         try? recording?.write(from: out)
 
         let samples = UnsafeBufferPointer(start: out.int16ChannelData![0], count: Int(out.frameLength))
@@ -149,9 +187,32 @@ final class VoiceSession: @unchecked Sendable {
         let audio = Data(buffer: samples).base64EncodedString()
         let live = lock.withLock {
             if !streaming && pending.count < 300 { pending.append(audio) }
-            return streaming
+            return streaming && now >= muteUntil
         }
         if live { send(["type": "input_audio_buffer.append", "audio": audio]) }
+    }
+
+    /// Linear resampling of the first channel to 24 kHz Int16, carrying the
+    /// read position across buffers so there are no clicks at the joins.
+    private func resample(_ x: UnsafePointer<Float>, count n: Int, rate: Double) -> AVAudioPCMBuffer? {
+        let step = rate / wire.sampleRate
+        let capacity = AVAudioFrameCount(Double(n) / step) + 2
+        guard let out = AVAudioPCMBuffer(pcmFormat: wire, frameCapacity: capacity) else { return nil }
+        let dst = out.int16ChannelData![0]
+        var pos = resamplePos, k = 0
+        while pos < Double(n - 1), k < Int(capacity) {
+            let i = Int(pos.rounded(.down))
+            let frac = Float(pos - Double(i))
+            let s0 = i < 0 ? lastSample : x[i]
+            let v = s0 + (x[i + 1] - s0) * frac
+            dst[k] = Int16(max(-1, min(1, v)) * 32767)
+            k += 1
+            pos += step
+        }
+        resamplePos = max(-1, pos - Double(n))
+        lastSample = x[n - 1]
+        out.frameLength = AVAudioFrameCount(k)
+        return k > 0 ? out : nil
     }
 
     // MARK: - Socket
@@ -175,6 +236,7 @@ final class VoiceSession: @unchecked Sendable {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard self.socket != nil else { return }
+                        self.isOpen = false
                         self.fail("Voice connection closed: \(error.localizedDescription)")
                     }
                 }
@@ -217,6 +279,17 @@ final class VoiceSession: @unchecked Sendable {
         case "response.done":
             responseInFlight = false
             checkFinished()
+            // If the engine never reports the audio as played, don't stay in
+            // "answering" forever: finish once it should have played.
+            let gen = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, playsUntil.timeIntervalSinceNow) + 1.5) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, gen == self.generation, self.queuedBuffers > 0, !self.responseInFlight else { return }
+                    self.queuedBuffers = 0
+                    self.emit(.note("answer_finish_assumed"))
+                    self.checkFinished()
+                }
+            }
         case "error":
             let detail = (event["error"] as? [String: Any])?["message"] as? String ?? text
             if ready != nil { fail(detail) } else { emit(.error(detail)) }
@@ -241,6 +314,9 @@ final class VoiceSession: @unchecked Sendable {
             emit(.answerStarted)
         }
         queuedBuffers += 1
+        playsUntil = max(playsUntil, Date()) + Double(frames) / playback.sampleRate
+        let until = playsUntil + 0.6
+        lock.withLock { muteUntil = until }
         let gen = generation
         speaker.scheduleBuffer(buf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
@@ -254,6 +330,8 @@ final class VoiceSession: @unchecked Sendable {
     }
 
     @MainActor private func silenceSpeaker() {
+        lock.withLock { muteUntil = .distantPast }
+        playsUntil = .distantPast
         generation += 1
         queuedBuffers = 0
         speaker.stop()
