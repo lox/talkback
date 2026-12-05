@@ -1,0 +1,5 @@
+.amp/in/
+ios/Talkback.xcodeproj/
+ios/build/
+server/data/
+.DS_Store
