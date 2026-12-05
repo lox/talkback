@@ -33,6 +33,9 @@ final class VoiceSession: @unchecked Sendable {
     // Touched from the audio thread.
     private let lock = NSLock()
     private var streaming = false
+    /// Mic audio captured before the session is ready, so a question asked
+    /// straight after the tap isn't lost. Capped at a few seconds.
+    private var pending: [String] = []
     private var lastLevel = Date.distantPast
 
     init(emit: @escaping @MainActor (Event) -> Void) {
@@ -72,7 +75,12 @@ final class VoiceSession: @unchecked Sendable {
             self?.ready = nil
         }
         try await withCheckedThrowingContinuation { ready = $0 }
-        lock.withLock { streaming = true }
+        let early = lock.withLock {
+            streaming = true
+            defer { pending = [] }
+            return pending
+        }
+        for audio in early { send(["type": "input_audio_buffer.append", "audio": audio]) }
     }
 
     /// Ends the question now instead of waiting for silence.
@@ -138,9 +146,12 @@ final class VoiceSession: @unchecked Sendable {
             let level = Float(max(0, min(1, (20 * log10(max(rms, 1e-6)) + 50) / 40)))
             Task { @MainActor in self.emit(.level(level)) }
         }
-        guard lock.withLock({ streaming }) else { return }
         let audio = Data(buffer: samples).base64EncodedString()
-        send(["type": "input_audio_buffer.append", "audio": audio])
+        let live = lock.withLock {
+            if !streaming && pending.count < 300 { pending.append(audio) }
+            return streaming
+        }
+        if live { send(["type": "input_audio_buffer.append", "audio": audio]) }
     }
 
     // MARK: - Socket

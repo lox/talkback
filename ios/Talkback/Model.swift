@@ -34,6 +34,8 @@ struct TalkRecord: Codable, Identifiable {
     var voiceOutput = ""
     var voiceSampleRate = 0.0
     var resumedOutput = ""
+    /// Loudest mic level seen, 0 (silence, -50 dBFS) to 1 (-10 dBFS); near 0 means the mic heard nothing.
+    var micPeak: Double?
     var marks: [Mark] = []
     var heard: [String] = []
     var replies: [String] = []

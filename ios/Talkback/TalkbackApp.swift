@@ -174,6 +174,7 @@ private struct RecordView: View {
                 LabeledContent("Sample rate", value: "\(Int(record.voiceSampleRate)) Hz")
                 LabeledContent("Resumed on", value: record.resumedOutput)
                 if let s = record.speedKmh { LabeledContent("Speed", value: "\(Int(s)) km/h") }
+                if let p = record.micPeak { LabeledContent("Mic peak", value: "\(Int(p * 100))%") }
             }
             Section("Timeline (ms from tap)") {
                 ForEach(record.marks, id: \.self) { m in

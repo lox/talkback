@@ -81,8 +81,8 @@ final class TalkController {
         do {
             let s = AVAudioSession.sharedInstance()
             // `.voiceChat` turns on voice processing and moves Bluetooth to HFP,
-            // so the Tesla's cabin microphones are used.
-            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            // so the Tesla's cabin microphones are used. Without Bluetooth, use the loudspeaker, not the earpiece.
+            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker])
             mark("category_set")
             try s.setActive(true)
             mark("voice_session_active")
@@ -146,6 +146,7 @@ final class TalkController {
         switch event {
         case .level(let l):
             level = l
+            record.micPeak = max(record.micPeak ?? 0, Double(l))
         case .speechStarted:
             idleTimer?.cancel()
             if record.ms("first_speech") == nil { mark("first_speech") }
