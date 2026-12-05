@@ -53,11 +53,16 @@ struct TalkRecord: Codable, Identifiable {
 }
 
 enum Settings {
-    static let defaultServer = "https://talkback.fly.dev"
+    static let defaultServer = "https://lox-talkback.fly.dev"
     static let defaultFeed = "https://api.substack.com/feed/podcast/69345.rss"
 
     static var server: String { UserDefaults.standard.string(forKey: "server") ?? defaultServer }
-    static var token: String { UserDefaults.standard.string(forKey: "token") ?? "" }
+    /// Release builds carry the token from the TALKBACK_TOKEN build setting; the field in the app overrides it.
+    static let builtInToken = Bundle.main.object(forInfoDictionaryKey: "TalkbackToken") as? String ?? ""
+    static var token: String {
+        let saved = UserDefaults.standard.string(forKey: "token") ?? ""
+        return saved.isEmpty ? builtInToken : saved
+    }
 }
 
 struct API {

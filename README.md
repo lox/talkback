@@ -5,7 +5,7 @@ A personal, AI-native iOS podcast player built for driving. Pause a podcast mid-
 This is Phase 0: a test app for a few days in the Tesla Model Y L (Bluetooth only, phone in a mount), plus the start of the Go backend.
 
 - `ios/`: SwiftUI app with a full-screen Drive view.
-- `server/`: Go server for Fly.io (`talkback.fly.dev`). It holds the OpenAI key and mints short-lived voice credentials for the phone.
+- `server/`: Go server for Fly.io (`lox-talkback.fly.dev`; the name `talkback` is taken on Fly). It holds the OpenAI key and mints short-lived voice credentials for the phone.
 
 ## What the test answers
 
@@ -45,7 +45,7 @@ Config: `TALKBACK_TOKEN` (the token the app sends), `OPENAI_API_KEY`, and option
 
 ```sh
 cd server
-fly apps create talkback
+fly apps create lox-talkback
 fly volumes create talkback_data --region syd --size 1
 fly secrets set OPENAI_API_KEY=sk-... TALKBACK_TOKEN=$(openssl rand -hex 24)
 fly deploy
@@ -63,4 +63,4 @@ xcodegen generate
 open Talkback.xcodeproj
 ```
 
-On first launch, enter the server URL and app token, load a feed, and tap an episode to download it to the phone. Then open the Drive view. Location and microphone permissions are asked for on the home screen so no prompt appears while driving.
+Release builds read the app token from the `TALKBACK_TOKEN` build setting (pass it to `xcodebuild archive`); otherwise enter it in the app. On first launch, load a feed, and tap an episode to download it to the phone. Then open the Drive view. Location and microphone permissions are asked for on the home screen so no prompt appears while driving.

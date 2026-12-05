@@ -59,7 +59,7 @@ struct HomeView: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                     TextField("Server", text: $server)
                         .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                    SecureField("App token", text: $token)
+                    SecureField(Settings.builtInToken.isEmpty ? "App token" : "App token (built in)", text: $token)
                     Button("Load episodes") { Task { await store.load(feed: feed) } }
                 }
 
@@ -85,7 +85,7 @@ struct HomeView: View {
             if args.bool(forKey: "drive") { driving = true }
             if let p = args.string(forKey: "phase") { talk.preview(p) }
             #endif
-            if store.episodes.isEmpty && !token.isEmpty { await store.load(feed: feed) }
+            if store.episodes.isEmpty && !Settings.token.isEmpty { await store.load(feed: feed) }
         }
     }
 }

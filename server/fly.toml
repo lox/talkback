@@ -1,4 +1,4 @@
-app = "talkback"
+app = "lox-talkback"
 primary_region = "syd"
 
 [env]
